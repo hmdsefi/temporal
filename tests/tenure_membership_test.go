@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -18,7 +19,14 @@ import (
 func rerunWith(t *testing.T, value, name string) ([]byte, error) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+name+"$", "-test.count=1", "-test.v")
-	cmd.Env = append(os.Environ(), tenuretest.Env+"="+value)
+	// The child runs the whole test: without the shard variables, testcore does not skip it as
+	// belonging to another shard.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "TEST_TOTAL_SHARDS=") && !strings.HasPrefix(kv, "TEST_SHARD_INDEX=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, tenuretest.Env+"="+value)
 	return cmd.CombinedOutput()
 }
 

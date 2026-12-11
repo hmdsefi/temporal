@@ -18,6 +18,7 @@ import (
 // the frontend's own address as reachable, and its history ring has one member. Without the
 // variable, it runs itself again with it.
 func TestTenureMembershipLiteServer(t *testing.T) {
+	t.Parallel()
 	if _, on, _ := tenuretest.Mode(); !on {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTenureMembershipLiteServer$", "-test.count=1", "-test.v")
 		cmd.Env = append(os.Environ(), tenuretest.Env+"="+tenuretest.TenureGossip)
@@ -47,6 +48,7 @@ func TestTenureMembershipLiteServer(t *testing.T) {
 // TestUnknownTestMembership checks that an unknown TEMPORAL_TEST_MEMBERSHIP fails the test
 // binary at start.
 func TestUnknownTestMembership(t *testing.T) {
+	t.Parallel()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestUnknownTestMembership$", "-test.count=1")
 	cmd.Env = append(os.Environ(), tenuretest.Env+"=zk")
 	out, err := cmd.CombinedOutput()
