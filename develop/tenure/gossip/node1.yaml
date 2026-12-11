@@ -1,0 +1,117 @@
+# enable-template
+# Process 1 of a three-process temporal-server cluster on tenure gossip membership
+# (hmdsefi/tenure#153). Derived from config/development-postgres12.yaml: every service runs in
+# each process, ports are offset by 100, and each process joins through process 0's gossip
+# addresses. TENURE_PLACEMENT picks the placement: rendezvous (the default) or ringcompat.
+log:
+  stdout: true
+  level: info
+
+persistence:
+  defaultStore: postgres-default
+  visibilityStore: postgres-visibility
+  numHistoryShards: 16
+  datastores:
+    postgres-default:
+      sql:
+        pluginName: "postgres12"
+        databaseName: "temporal"
+        connectAddr: "127.0.0.1:5432"
+        connectProtocol: "tcp"
+        user: "temporal"
+        password: "temporal"
+        maxConns: 20
+        maxIdleConns: 20
+        maxConnLifetime: "1h"
+    postgres-visibility:
+      sql:
+        pluginName: "postgres12"
+        databaseName: "temporal_visibility"
+        connectAddr: "127.0.0.1:5432"
+        connectProtocol: "tcp"
+        user: "temporal"
+        password: "temporal"
+        maxConns: 2
+        maxIdleConns: 2
+        maxConnLifetime: "1h"
+
+global:
+  membership:
+    maxJoinDuration: 30s
+    broadcastAddress: "127.0.0.1"
+    provider: tenure
+    tenure:
+      kind: gossip
+      placement: {{ default "rendezvous" (env "TENURE_PLACEMENT") }}
+      gossip:
+        profile: local
+        seeds: ["127.0.0.1:6943", "127.0.0.1:6944", "127.0.0.1:6945", "127.0.0.1:6949"]
+  pprof:
+    port: 8036
+  metrics:
+    prometheus:
+      framework: "tally"
+      timerType: "histogram"
+      listenAddress: "127.0.0.1:8100"
+
+services:
+  frontend:
+    rpc:
+      grpcPort: 7333
+      membershipPort: 7033
+      tenureMembershipPort: 7043
+      bindOnLocalHost: true
+      httpPort: 7343
+
+  matching:
+    rpc:
+      grpcPort: 7335
+      membershipPort: 7035
+      tenureMembershipPort: 7045
+      bindOnLocalHost: true
+
+  history:
+    rpc:
+      grpcPort: 7334
+      membershipPort: 7034
+      tenureMembershipPort: 7044
+      bindOnLocalHost: true
+
+  worker:
+    rpc:
+      grpcPort: 7339
+      membershipPort: 7039
+      tenureMembershipPort: 7049
+      bindOnLocalHost: true
+
+clusterMetadata:
+  enableGlobalNamespace: false
+  failoverVersionIncrement: 10
+  masterClusterName: "active"
+  currentClusterName: "active"
+  clusterInformation:
+    active:
+      enabled: true
+      initialFailoverVersion: 1
+      rpcName: "frontend"
+      rpcAddress: "localhost:7233"
+
+dcRedirectionPolicy:
+  policy: "noop"
+
+archival:
+  history:
+    state: "disabled"
+  visibility:
+    state: "disabled"
+
+namespaceDefaults:
+  archival:
+    history:
+      state: "disabled"
+    visibility:
+      state: "disabled"
+
+dynamicConfigClient:
+  filepath: "config/dynamicconfig/development-sql.yaml"
+  pollInterval: "10s"
