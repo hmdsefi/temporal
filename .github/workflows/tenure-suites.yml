@@ -1,0 +1,191 @@
+# Temporal's suites on tenure membership (hmdsefi/tenure#152): three runs of the functional suite
+# on unmodified upstream and three on this fork for each tenure placement, three integration runs
+# on each side, and the fork's unit and membership tests. The last job compares the runs per test
+# and fails on any regression: a test that passes in at least two of three upstream runs and
+# fails in at least two of three fork runs.
+name: Tenure suites
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/tenure-suites.yml
+      - develop/tenure/suites/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tenure-suites-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_COMMIT: c8b6d18f0231ff18e431ec75f5efe1dc64e2b413
+  FORK_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  TEMPORAL_VERSION_CHECK_DISABLED: 1
+  # The Makefile's targets run with -race, which needs cgo.
+  CGO_ENABLED: 1
+  TEST_FLAGS: -json -race -shuffle on -tags disable_grpc_modules,test_dep
+
+jobs:
+  functional:
+    name: Functional (${{ matrix.variant }}, run ${{ matrix.run }}, ${{ matrix.part }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [upstream, tenure-gossip, tenure-gossip-ringcompat]
+        run: [1, 2, 3]
+        part: [shard0, shard1, shard2, shard3, shard4, ndc, xdc]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ matrix.variant == 'upstream' && env.UPSTREAM_COMMIT || env.FORK_COMMIT }}
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run functional tests
+        env:
+          TEMPORAL_TEST_MEMBERSHIP: ${{ matrix.variant != 'upstream' && matrix.variant || '' }}
+          PART: ${{ matrix.part }}
+        run: |
+          mkdir -p results
+          case "$PART" in
+            shard*) export TEST_TOTAL_SHARDS=5 TEST_SHARD_INDEX="${PART#shard}"; pkg=./tests; timeout=40m ;;
+            ndc) pkg=./tests/ndc; timeout=15m ;;
+            xdc) pkg=./tests/xdc; timeout=35m ;;
+          esac
+          # make functional-test's command, one package and shard per job, with -json.
+          CGO_ENABLED=1 go test $TEST_FLAGS -timeout=$timeout "$pkg" -persistenceType=sql -persistenceDriver=sqlite > results/test.json 2> results/stderr.txt || true
+          tail -5 results/stderr.txt || true
+          grep -c '"Action":"fail"' results/test.json || true
+          grep -q '"Action":"pass"' results/test.json
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: functional--${{ matrix.variant }}--${{ matrix.run }}--${{ matrix.part }}
+          path: results/
+          retention-days: 30
+
+  integration:
+    name: Integration (${{ matrix.variant }}, run ${{ matrix.run }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [upstream, tenure-gossip]
+        run: [1, 2, 3]
+    env:
+      CONTAINERS: cassandra mysql postgresql elasticsearch
+      DOCKER_COMPOSE_FILE: ./develop/github/docker-compose.yml
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ matrix.variant == 'upstream' && env.UPSTREAM_COMMIT || env.FORK_COMMIT }}
+
+      - name: Start containerized dependencies
+        uses: ./.github/actions/docker-compose-start
+        with:
+          compose_file: ${{ env.DOCKER_COMPOSE_FILE }}
+          services: ${{ env.CONTAINERS }}
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: Wait for containerized dependencies to be healthy
+        uses: ./.github/actions/docker-compose-healthy
+        with:
+          compose_file: ${{ env.DOCKER_COMPOSE_FILE }}
+          services: ${{ env.CONTAINERS }}
+
+      - name: Run integration tests
+        env:
+          TEMPORAL_TEST_MEMBERSHIP: ${{ matrix.variant != 'upstream' && matrix.variant || '' }}
+        run: |
+          mkdir -p results
+          # make integration-test with -json; its log check fails on JSON output, so the
+          # comparison reads the results instead.
+          make integration-test TEST_ARGS=-json > results/make.txt 2>&1 || true
+          cp test.log results/test.json || true
+          tail -5 results/make.txt || true
+          # A run without any test result is a failed run, not an empty one.
+          grep -q '"Action":"pass"' results/test.json
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: integration--${{ matrix.variant }}--${{ matrix.run }}--all
+          path: results/
+          retention-days: 30
+
+      - name: Stop containerized dependencies
+        if: always()
+        uses: ./.github/actions/docker-compose-stop
+        with:
+          compose_file: ${{ env.DOCKER_COMPOSE_FILE }}
+          flags: -v
+
+  fork-checks:
+    name: Fork checks (${{ matrix.check }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [membership, unit-test, temporaltest-tenure-gossip]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.FORK_COMMIT }}
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: go test -race ./common/membership/... (AT-TMP-20)
+        if: matrix.check == 'membership'
+        run: go test -race -count=1 ./common/membership/...
+
+      - name: make unit-test (AT-TMP-21)
+        if: matrix.check == 'unit-test'
+        run: make unit-test
+
+      - name: TEMPORAL_TEST_MEMBERSHIP=tenure-gossip go test ./temporaltest/... (AT-TMP-23)
+        if: matrix.check == 'temporaltest-tenure-gossip'
+        env:
+          TEMPORAL_TEST_MEMBERSHIP: tenure-gossip
+        run: go test -count=1 ./temporaltest/...
+
+  compare:
+    name: Regression comparison
+    needs: [functional, integration]
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.FORK_COMMIT }}
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          path: artifacts
+
+      - name: Compare per test
+        run: |
+          python3 develop/tenure/suites/compare.py artifacts results.tsv > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: regression-report
+          path: |
+            report.md
+            results.tsv
+          retention-days: 90
