@@ -23,6 +23,8 @@ env:
   UPSTREAM_COMMIT: c8b6d18f0231ff18e431ec75f5efe1dc64e2b413
   FORK_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
   TEMPORAL_VERSION_CHECK_DISABLED: 1
+  # The Makefile's targets run with -race, which needs cgo.
+  CGO_ENABLED: 1
   TEST_FLAGS: -json -race -shuffle on -tags disable_grpc_modules,test_dep
 
 jobs:
@@ -60,6 +62,7 @@ jobs:
           CGO_ENABLED=1 go test $TEST_FLAGS -timeout=$timeout "$pkg" -persistenceType=sql -persistenceDriver=sqlite > results/test.json 2> results/stderr.txt || true
           tail -5 results/stderr.txt || true
           grep -c '"Action":"fail"' results/test.json || true
+          grep -q '"Action":"pass"' results/test.json
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
@@ -111,6 +114,8 @@ jobs:
           make integration-test TEST_ARGS=-json > results/make.txt 2>&1 || true
           cp test.log results/test.json || true
           tail -5 results/make.txt || true
+          # A run without any test result is a failed run, not an empty one.
+          grep -q '"Action":"pass"' results/test.json
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
