@@ -33,6 +33,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/mux v1.8.1
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0
+	github.com/hashicorp/memberlist v0.7.0
 	github.com/hmdsefi/tenure v0.2.1-0.20261208191140-7299e94ae8ab
 	github.com/hmdsefi/tenure/gossip v0.0.0-20261208191140-7299e94ae8ab
 	github.com/hmdsefi/tenure/k8s v0.2.1-0.20261208191140-7299e94ae8ab
@@ -186,7 +187,6 @@ require (
 	github.com/hashicorp/go-sockaddr v1.0.7 // indirect
 	github.com/hashicorp/go-version v1.9.0 // indirect
 	github.com/hashicorp/golang-lru v1.0.2 // indirect
-	github.com/hashicorp/memberlist v0.7.0 // indirect
 	github.com/huandu/xstrings v1.5.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
