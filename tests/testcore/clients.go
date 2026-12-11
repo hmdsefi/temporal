@@ -269,6 +269,8 @@ func newClientFactoryProvider(
 type clientFactoryProvider struct {
 	config          *cluster.Config
 	mockAdminClient map[string]adminservice.AdminServiceClient
+	// onMonitor, when set, receives the membership monitor of each service's client factory.
+	onMonitor func(membership.Monitor)
 }
 
 func (p *clientFactoryProvider) NewFactory(
@@ -281,6 +283,9 @@ func (p *clientFactoryProvider) NewFactory(
 	logger log.Logger,
 	throttledLogger log.Logger,
 ) client.Factory {
+	if p.onMonitor != nil {
+		p.onMonitor(monitor)
+	}
 	f := client.NewFactoryProvider().NewFactory(
 		rpcFactory,
 		monitor,

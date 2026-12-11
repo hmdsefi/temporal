@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -22,7 +23,9 @@ import (
 	"go.temporal.io/server/common/config"
 	"go.temporal.io/server/common/dynamicconfig"
 	"go.temporal.io/server/common/log"
+	"go.temporal.io/server/common/membership"
 	"go.temporal.io/server/common/membership/static"
+	"go.temporal.io/server/common/membership/tenure/tenuretest"
 	"go.temporal.io/server/common/metrics"
 	"go.temporal.io/server/common/metrics/metricstest"
 	"go.temporal.io/server/common/persistence"
@@ -47,6 +50,11 @@ type (
 	temporalImpl struct {
 		clients
 		server temporal.Server
+
+		// monitorsMu guards monitors: the membership monitor of each service the server
+		// built, as the client factory received them.
+		monitorsMu sync.Mutex
+		monitors   []membership.Monitor
 
 		logger       log.Logger
 		serverConfig *config.Config
@@ -149,6 +157,7 @@ func newTemporal(t *testing.T, params *temporalParams) *temporalImpl {
 		temporal.WithClientFactoryProvider(&clientFactoryProvider{
 			config:          params.Config.ClusterMetadata,
 			mockAdminClient: params.MockAdminClient,
+			onMonitor:       impl.addMonitor,
 		}),
 		temporal.WithTestHooks(impl.testHooks),
 		temporal.WithAuthorizer(impl),
@@ -283,8 +292,26 @@ func (c *temporalImpl) Start() error {
 	options := []temporal.ServerOption{
 		temporal.WithConfig(&cfg),
 		temporal.ForServices(serviceNames),
-		temporal.WithStaticHosts(hostsByService),
 	}
+	// With TEMPORAL_TEST_MEMBERSHIP set, the services find each other through tenure gossip
+	// membership on 127.0.0.1 instead of static hosts.
+	if _, on, _ := tenuretest.Mode(); on {
+		// As in a production configuration, every service has a port, also one this onebox
+		// does not start: a membership monitor has a resolver for each service of the
+		// configuration.
+		for serviceName, hosts := range hostsByService {
+			if _, ok := cfg.Services[string(serviceName)]; !ok && len(hosts.All) > 0 {
+				bindIP, port := mustSplitHostPort(hosts.All[0])
+				cfg.Services[string(serviceName)] = config.Service{RPC: config.RPC{BindOnIP: bindIP, GRPCPort: port}}
+			}
+		}
+		tenuretest.Configure(&cfg, fmt.Sprintf("onebox-%s-%s", cfg.ClusterMetadata.CurrentClusterName, strconv.FormatUint(rand.Uint64(), 16)))
+	} else {
+		options = append(options, temporal.WithStaticHosts(hostsByService))
+	}
+	c.monitorsMu.Lock()
+	c.monitors = nil
+	c.monitorsMu.Unlock()
 	options = append(options, c.baseServerOptions...)
 
 	// Capture Chasm runtime handles while the server graph is constructed.
@@ -308,7 +335,78 @@ func (c *temporalImpl) Start() error {
 		return fmt.Errorf("unable to start temporal server: %w", err)
 	}
 	c.server = server
+	if _, on, _ := tenuretest.Mode(); on {
+		// Static hosts are known to every service at once; gossip members take a moment to
+		// find each other. Return once they have, as a static-hosts onebox would.
+		if err := c.waitForMembers(services, hostsByService, membershipSettleTimeout); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// membershipSettleTimeout bounds how long Start waits for the services to see each other.
+const membershipSettleTimeout = 30 * time.Second
+
+// waitForMembers waits until the membership monitor of every started service has
+// every started service's host in its resolvers.
+func (c *temporalImpl) waitForMembers(
+	services []primitives.ServiceName,
+	hostsByService map[primitives.ServiceName]static.Hosts,
+	timeout time.Duration,
+) error {
+	deadline := time.After(timeout)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		missing := c.missingMembers(services, hostsByService)
+		if missing == "" {
+			return nil
+		}
+		select {
+		case <-deadline:
+			return fmt.Errorf("tenure membership did not settle within %v: %s", timeout, missing)
+		case <-tick.C:
+		}
+	}
+}
+
+// missingMembers describes the first host a monitor does not see yet, or returns "".
+func (c *temporalImpl) missingMembers(
+	services []primitives.ServiceName,
+	hostsByService map[primitives.ServiceName]static.Hosts,
+) string {
+	monitors := c.MembershipMonitors()
+	if len(monitors) < len(services) {
+		return fmt.Sprintf("%d of %d membership monitors started", len(monitors), len(services))
+	}
+	for i, m := range monitors {
+		for _, service := range services {
+			r, err := m.GetResolver(service)
+			if err != nil {
+				return fmt.Sprintf("monitor %d: %v", i, err)
+			}
+			for _, addr := range hostsByService[service].All {
+				if !slices.ContainsFunc(r.Members(), func(h membership.HostInfo) bool { return h.GetAddress() == addr }) {
+					return fmt.Sprintf("monitor %d does not see %s host %s", i, service, addr)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (c *temporalImpl) addMonitor(m membership.Monitor) {
+	c.monitorsMu.Lock()
+	defer c.monitorsMu.Unlock()
+	c.monitors = append(c.monitors, m)
+}
+
+// MembershipMonitors returns the membership monitor of each service of the running server.
+func (c *temporalImpl) MembershipMonitors() []membership.Monitor {
+	c.monitorsMu.Lock()
+	defer c.monitorsMu.Unlock()
+	return slices.Clone(c.monitors)
 }
 
 func (c *temporalImpl) Stop() error {
