@@ -1,0 +1,83 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: temporal-config
+  namespace: default
+data:
+  config.yaml: |
+    # enable-template
+    log:
+      stdout: true
+      level: info
+    persistence:
+      defaultStore: default
+      visibilityStore: visibility
+      numHistoryShards: 16
+      datastores:
+        default:
+          sql:
+            pluginName: postgres12
+            databaseName: temporal
+            connectAddr: "postgresql:5432"
+            connectProtocol: tcp
+            user: temporal
+            password: temporal
+            maxConns: 20
+            maxIdleConns: 20
+            maxConnLifetime: 1h
+        visibility:
+          sql:
+            pluginName: postgres12
+            databaseName: temporal_visibility
+            connectAddr: "postgresql:5432"
+            connectProtocol: tcp
+            user: temporal
+            password: temporal
+            maxConns: 2
+            maxIdleConns: 2
+            maxConnLifetime: 1h
+    global:
+      membership:
+        maxJoinDuration: 30s
+        broadcastAddress: {{ env "POD_IP" }}
+        provider: tenure
+        tenure:
+          kind: kubernetes
+          placement: {{ default "rendezvous" (env "TENURE_PLACEMENT") }}
+          kubernetes:
+            group: temporal
+    services:
+      frontend:
+        rpc: {grpcPort: 7233, membershipPort: 6933, bindOnIP: 0.0.0.0, httpPort: 7243}
+      history:
+        rpc: {grpcPort: 7234, membershipPort: 6934, bindOnIP: 0.0.0.0}
+      matching:
+        rpc: {grpcPort: 7235, membershipPort: 6935, bindOnIP: 0.0.0.0}
+      worker:
+        rpc: {grpcPort: 7239, membershipPort: 6939, bindOnIP: 0.0.0.0}
+    clusterMetadata:
+      enableGlobalNamespace: false
+      failoverVersionIncrement: 10
+      masterClusterName: active
+      currentClusterName: active
+      clusterInformation:
+        active:
+          enabled: true
+          initialFailoverVersion: 1
+          rpcName: frontend
+          rpcAddress: "temporal-frontend:7233"
+    dcRedirectionPolicy:
+      policy: noop
+    archival:
+      history:
+        state: disabled
+      visibility:
+        state: disabled
+    namespaceDefaults:
+      archival:
+        history:
+          state: disabled
+        visibility:
+          state: disabled
+    publicClient:
+      hostPort: "temporal-frontend:7233"
