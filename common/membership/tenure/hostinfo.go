@@ -111,7 +111,7 @@ func selfMember(p hostParams, kind, memberID string) (core.Member, error) {
 	case kindGossip:
 		id = string(p.Service) + "@" + addr
 	case kindKubernetes:
-		id = memberID + "-" + string(p.Service)
+		id = kubernetesID(memberID, p.Service)
 	default:
 		return core.Member{}, fmt.Errorf("tenure membership: kind %q: want %q or %q", kind, kindGossip, kindKubernetes)
 	}
