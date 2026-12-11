@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -22,7 +23,9 @@ import (
 	"go.temporal.io/server/common/config"
 	"go.temporal.io/server/common/dynamicconfig"
 	"go.temporal.io/server/common/log"
+	"go.temporal.io/server/common/membership"
 	"go.temporal.io/server/common/membership/static"
+	"go.temporal.io/server/common/membership/tenure/tenuretest"
 	"go.temporal.io/server/common/metrics"
 	"go.temporal.io/server/common/metrics/metricstest"
 	"go.temporal.io/server/common/persistence"
@@ -47,6 +50,11 @@ type (
 	temporalImpl struct {
 		clients
 		server temporal.Server
+
+		// monitorsMu guards monitors: the membership monitor of each service the server
+		// built, as the client factory received them.
+		monitorsMu sync.Mutex
+		monitors   []membership.Monitor
 
 		logger       log.Logger
 		serverConfig *config.Config
@@ -149,6 +157,7 @@ func newTemporal(t *testing.T, params *temporalParams) *temporalImpl {
 		temporal.WithClientFactoryProvider(&clientFactoryProvider{
 			config:          params.Config.ClusterMetadata,
 			mockAdminClient: params.MockAdminClient,
+			onMonitor:       impl.addMonitor,
 		}),
 		temporal.WithTestHooks(impl.testHooks),
 		temporal.WithAuthorizer(impl),
@@ -283,8 +292,26 @@ func (c *temporalImpl) Start() error {
 	options := []temporal.ServerOption{
 		temporal.WithConfig(&cfg),
 		temporal.ForServices(serviceNames),
-		temporal.WithStaticHosts(hostsByService),
 	}
+	// With TEMPORAL_TEST_MEMBERSHIP set, the services find each other through tenure gossip
+	// membership on 127.0.0.1 instead of static hosts.
+	if _, on, _ := tenuretest.Mode(); on {
+		// As in a production configuration, every service has a port, also one this onebox
+		// does not start: a membership monitor has a resolver for each service of the
+		// configuration.
+		for serviceName, hosts := range hostsByService {
+			if _, ok := cfg.Services[string(serviceName)]; !ok && len(hosts.All) > 0 {
+				bindIP, port := mustSplitHostPort(hosts.All[0])
+				cfg.Services[string(serviceName)] = config.Service{RPC: config.RPC{BindOnIP: bindIP, GRPCPort: port}}
+			}
+		}
+		tenuretest.Configure(&cfg, fmt.Sprintf("onebox-%s-%s", cfg.ClusterMetadata.CurrentClusterName, strconv.FormatUint(rand.Uint64(), 16)))
+	} else {
+		options = append(options, temporal.WithStaticHosts(hostsByService))
+	}
+	c.monitorsMu.Lock()
+	c.monitors = nil
+	c.monitorsMu.Unlock()
 	options = append(options, c.baseServerOptions...)
 
 	// Capture Chasm runtime handles while the server graph is constructed.
@@ -309,6 +336,19 @@ func (c *temporalImpl) Start() error {
 	}
 	c.server = server
 	return nil
+}
+
+func (c *temporalImpl) addMonitor(m membership.Monitor) {
+	c.monitorsMu.Lock()
+	defer c.monitorsMu.Unlock()
+	c.monitors = append(c.monitors, m)
+}
+
+// MembershipMonitors returns the membership monitor of each service of the running server.
+func (c *temporalImpl) MembershipMonitors() []membership.Monitor {
+	c.monitorsMu.Lock()
+	defer c.monitorsMu.Unlock()
+	return slices.Clone(c.monitors)
 }
 
 func (c *temporalImpl) Stop() error {

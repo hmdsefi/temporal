@@ -20,6 +20,7 @@ import (
 	"go.temporal.io/server/common/config"
 	"go.temporal.io/server/common/dynamicconfig"
 	"go.temporal.io/server/common/log"
+	"go.temporal.io/server/common/membership/tenure/tenuretest"
 	"go.temporal.io/server/common/metrics"
 	sqliteplugin "go.temporal.io/server/common/persistence/sql/sqlplugin/sqlite"
 	"go.temporal.io/server/schema/sqlite"
@@ -140,6 +141,9 @@ func (cfg *LiteServerConfig) apply(serverConfig *config.Config) {
 		"matching": cfg.mustGetService(2),
 		"worker":   cfg.mustGetService(3),
 	}
+	// With TEMPORAL_TEST_MEMBERSHIP set, the services find each other through tenure gossip
+	// membership on 127.0.0.1 instead of Ringpop.
+	tenuretest.Configure(serverConfig, fmt.Sprintf("temporaltest-%d-%d", cfg.FrontendPort, rand.Int63()))
 	serverConfig.Archival = config.Archival{
 		History: config.HistoryArchival{
 			State:      "disabled",
@@ -372,4 +376,12 @@ func (cfg *LiteServerConfig) mustGetService(frontendPortOffset int) config.Servi
 	}
 
 	return svc
+}
+
+// Check TEMPORAL_TEST_MEMBERSHIP once, as the test binary starts: an unknown value fails it.
+func init() {
+	if _, _, err := tenuretest.Mode(); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 }
