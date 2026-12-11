@@ -335,7 +335,65 @@ func (c *temporalImpl) Start() error {
 		return fmt.Errorf("unable to start temporal server: %w", err)
 	}
 	c.server = server
+	if _, on, _ := tenuretest.Mode(); on {
+		// Static hosts are known to every service at once; gossip members take a moment to
+		// find each other. Return once they have, as a static-hosts onebox would.
+		if err := c.waitForMembers(services, hostsByService, membershipSettleTimeout); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// membershipSettleTimeout bounds how long Start waits for the services to see each other.
+const membershipSettleTimeout = 30 * time.Second
+
+// waitForMembers waits until the membership monitor of every started service has
+// every started service's host in its resolvers.
+func (c *temporalImpl) waitForMembers(
+	services []primitives.ServiceName,
+	hostsByService map[primitives.ServiceName]static.Hosts,
+	timeout time.Duration,
+) error {
+	deadline := time.After(timeout)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		missing := c.missingMembers(services, hostsByService)
+		if missing == "" {
+			return nil
+		}
+		select {
+		case <-deadline:
+			return fmt.Errorf("tenure membership did not settle within %v: %s", timeout, missing)
+		case <-tick.C:
+		}
+	}
+}
+
+// missingMembers describes the first host a monitor does not see yet, or returns "".
+func (c *temporalImpl) missingMembers(
+	services []primitives.ServiceName,
+	hostsByService map[primitives.ServiceName]static.Hosts,
+) string {
+	monitors := c.MembershipMonitors()
+	if len(monitors) < len(services) {
+		return fmt.Sprintf("%d of %d membership monitors started", len(monitors), len(services))
+	}
+	for i, m := range monitors {
+		for _, service := range services {
+			r, err := m.GetResolver(service)
+			if err != nil {
+				return fmt.Sprintf("monitor %d: %v", i, err)
+			}
+			for _, addr := range hostsByService[service].All {
+				if !slices.ContainsFunc(r.Members(), func(h membership.HostInfo) bool { return h.GetAddress() == addr }) {
+					return fmt.Sprintf("monitor %d does not see %s host %s", i, service, addr)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (c *temporalImpl) addMonitor(m membership.Monitor) {
