@@ -42,7 +42,7 @@ global:
     provider: tenure
     tenure:
       kind: gossip
-      placement: {{ default "rendezvous" (env "TENURE_PLACEMENT") }}
+      placement: '{{ default "rendezvous" (env "TENURE_PLACEMENT") }}'
       gossip:
         profile: local
         seeds: ["127.0.0.1:6943", "127.0.0.1:6944", "127.0.0.1:6945", "127.0.0.1:6949"]
