@@ -59,7 +59,8 @@ jobs:
             xdc) pkg=./tests/xdc; timeout=35m ;;
           esac
           # make functional-test's command, one package and shard per job, with -json.
-          CGO_ENABLED=1 go test $TEST_FLAGS -timeout=$timeout "$pkg" -persistenceType=sql -persistenceDriver=sqlite > results/test.json 2> results/stderr.txt || true
+          read -ra flags <<< "$TEST_FLAGS"
+          CGO_ENABLED=1 go test "${flags[@]}" -timeout="$timeout" "$pkg" -persistenceType=sql -persistenceDriver=sqlite > results/test.json 2> results/stderr.txt || true
           tail -5 results/stderr.txt || true
           grep -c '"Action":"fail"' results/test.json || true
           grep -q '"Action":"pass"' results/test.json
