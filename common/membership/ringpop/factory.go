@@ -18,11 +18,10 @@ import (
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/log/tag"
 	"go.temporal.io/server/common/membership"
+	"go.temporal.io/server/common/membership/selfhost"
 	"go.temporal.io/server/common/persistence"
 	"go.temporal.io/server/common/primitives"
 	"go.temporal.io/server/common/rpc/encryption"
-	"go.temporal.io/server/common/util"
-	"go.temporal.io/server/temporal/environment"
 	"go.uber.org/fx"
 )
 
@@ -130,17 +129,7 @@ func (factory *factory) getMonitor() *monitor {
 }
 
 func (factory *factory) getJoinTime(maxPropagationTime time.Duration) time.Time {
-	var alignTime time.Duration
-	switch factory.ServiceName {
-	case primitives.MatchingService:
-		alignTime = dynamicconfig.MatchingAlignMembershipChange.Get(factory.DC)()
-	case primitives.HistoryService:
-		alignTime = dynamicconfig.HistoryAlignMembershipChange.Get(factory.DC)()
-	}
-	if alignTime == 0 {
-		return time.Time{}
-	}
-	return util.NextAlignedTime(time.Now().Add(maxPropagationTime), alignTime)
+	return selfhost.JoinTime(factory.ServiceName, factory.DC, maxPropagationTime, time.Now())
 }
 
 func (factory *factory) broadcastAddressResolver() (string, error) {
@@ -211,27 +200,15 @@ func (factory *factory) getTLSChannel(ringpopHostAddress string, ringpopServiceN
 }
 
 func (factory *factory) getListenIP() net.IP {
-	if factory.RPCConfig.BindOnLocalHost && len(factory.RPCConfig.BindOnIP) > 0 {
+	ip, err := selfhost.ListenIP(factory.RPCConfig)
+	switch {
+	case errors.Is(err, selfhost.ErrBindOnLocalHostAndIP):
 		factory.Logger.Fatal("ListenIP failed, bindOnLocalHost and bindOnIP are mutually exclusive")
 		return nil
-	}
-
-	if factory.RPCConfig.BindOnLocalHost {
-		return net.ParseIP(environment.GetLocalhostIP())
-	}
-
-	if len(factory.RPCConfig.BindOnIP) > 0 {
-		ip := net.ParseIP(factory.RPCConfig.BindOnIP)
-		if ip != nil {
-			return ip
-		}
-
+	case errors.Is(err, selfhost.ErrBindOnIPInvalid):
 		factory.Logger.Fatal("ListenIP failed, unable to parse bindOnIP value", tag.Address(factory.RPCConfig.BindOnIP))
 		return nil
-	}
-
-	ip, err := config.ListenIP()
-	if err != nil {
+	case err != nil:
 		factory.Logger.Fatal("ListenIP failed", tag.Error(err))
 		return nil
 	}

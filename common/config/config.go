@@ -76,6 +76,10 @@ type (
 		GRPCPort int `yaml:"grpcPort"`
 		// Port used for membership listener
 		MembershipPort int `yaml:"membershipPort"`
+		// TenureMembershipPort is the port tenure gossip membership listens on (TCP and UDP) when
+		// global.membership.provider is "tenure" and global.membership.tenure.kind is "gossip".
+		// When 0, gossip uses MembershipPort.
+		TenureMembershipPort int `yaml:"tenureMembershipPort"`
 		// BindOnLocalHost is true if localhost is the bind address
 		// if neither BindOnLocalHost nor BindOnIP are set then an
 		// an attempt to discover an address is made
@@ -251,6 +255,59 @@ type (
 		// This is generally used when BindOnIP would be the same across several nodes (ie: `0.0.0.0` or `::`)
 		// and for nat traversal scenarios. Check net.ParseIP for supported syntax
 		BroadcastAddress string `yaml:"broadcastAddress"`
+		// Provider selects the membership implementation: "" or "ringpop" for Ringpop, "tenure"
+		// for tenure membership and placement as Tenure configures them. Static hosts, when set,
+		// take precedence over any provider.
+		Provider string `yaml:"provider"`
+		// Tenure configures tenure membership; used only when Provider is "tenure".
+		Tenure TenureMembership `yaml:"tenure"`
+	}
+
+	// TenureMembership configures tenure membership and placement.
+	TenureMembership struct {
+		// Kind is the membership backend: "gossip" (tenure's gossip module) or "kubernetes"
+		// (tenure's Kubernetes Lease adapter).
+		Kind string `yaml:"kind"`
+		// Placement places keys on the hosts of a service: "rendezvous" (the default, when
+		// empty) or "ringcompat", which places keys exactly as Ringpop's hash ring does.
+		Placement string `yaml:"placement"`
+		// Gossip configures kind "gossip".
+		Gossip TenureGossip `yaml:"gossip"`
+		// Kubernetes configures kind "kubernetes".
+		Kubernetes TenureKubernetes `yaml:"kubernetes"`
+	}
+
+	// TenureGossip configures tenure gossip membership. Each service listens for gossip on its
+	// rpc.tenureMembershipPort, or on its rpc.membershipPort when that is 0.
+	TenureGossip struct {
+		// Seeds lists host:port gossip addresses of members to join through. Empty founds a
+		// new cluster.
+		Seeds []string `yaml:"seeds"`
+		// Profile picks the gossip timings: "lan" (the default, when empty), "local" or "wan".
+		Profile string `yaml:"profile"`
+		// Cluster labels the gossip messages: hosts with different labels never see each
+		// other. When empty it is "temporal-<cluster ID>" when the current cluster has an ID,
+		// else "temporal", as Ringpop names its application.
+		Cluster string `yaml:"cluster"`
+		// SecretKeys holds base64-encoded AES keys of 16, 24 or 32 bytes. The first encrypts
+		// and all decrypt. Empty means no encryption.
+		SecretKeys []string `yaml:"secretKeys"`
+	}
+
+	// TenureKubernetes configures tenure membership on Kubernetes Leases.
+	TenureKubernetes struct {
+		// Namespace holds the group's Leases. When empty it is the POD_NAMESPACE environment
+		// variable, or "default" when that is not set.
+		Namespace string `yaml:"namespace"`
+		// Group names the tenure group, a DNS-1123 label of at most 40 characters. When
+		// empty it is "temporal".
+		Group string `yaml:"group"`
+		// MemberID identifies the host, for example its pod name. When empty it is the
+		// POD_NAME environment variable. Each service joins as "<MemberID>-<service>".
+		MemberID string `yaml:"memberID"`
+		// Kubeconfig is the path of a kubeconfig file. When empty the in-cluster
+		// configuration is used.
+		Kubeconfig string `yaml:"kubeconfig"`
 	}
 
 	// Persistence contains the configuration for data store / persistence layer
