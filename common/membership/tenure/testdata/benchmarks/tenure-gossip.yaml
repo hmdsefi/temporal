@@ -1,0 +1,22 @@
+# Membership part of a benchmark deployment configuration. Deployments set broadcastAddress
+# to the pod IP and POD_NAME and POD_NAMESPACE from the downward API.
+global:
+  membership:
+    maxJoinDuration: 30s
+    broadcastAddress: 10.0.0.10
+    provider: tenure
+    tenure:
+      kind: gossip
+      placement: rendezvous
+      gossip:
+        profile: lan
+        seeds: ["temporal-frontend-headless:6943", "temporal-history-headless:6944"]
+services:
+  frontend:
+    rpc: {grpcPort: 7233, membershipPort: 6933, tenureMembershipPort: 6943, bindOnIP: 0.0.0.0}
+  history:
+    rpc: {grpcPort: 7234, membershipPort: 6934, tenureMembershipPort: 6944, bindOnIP: 0.0.0.0}
+  matching:
+    rpc: {grpcPort: 7235, membershipPort: 6935, tenureMembershipPort: 6945, bindOnIP: 0.0.0.0}
+  worker:
+    rpc: {grpcPort: 7239, membershipPort: 6939, tenureMembershipPort: 6949, bindOnIP: 0.0.0.0}

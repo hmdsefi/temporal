@@ -3,10 +3,19 @@ package tenure
 import (
 	"encoding/base64"
 	"fmt"
+	"os"
+	"time"
 
+	tenureapi "github.com/hmdsefi/tenure"
 	"github.com/hmdsefi/tenure/k8s"
+	"go.temporal.io/server/common/cluster"
 	"go.temporal.io/server/common/config"
+	"go.temporal.io/server/common/dynamicconfig"
+	"go.temporal.io/server/common/log"
+	"go.temporal.io/server/common/membership"
+	"go.temporal.io/server/common/membership/selfhost"
 	"go.temporal.io/server/common/primitives"
+	"go.uber.org/fx"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -69,8 +78,10 @@ func checkConfig(p checkParams) error {
 		if memberID == "" {
 			return fmt.Errorf("tenure membership: kubernetes: memberID is empty and %s is not set", podNameEnv)
 		}
-		adapter := k8s.New(&kubernetes.Clientset{}, kubernetesNamespace(&cfg.Kubernetes, p.Getenv), kubernetesGroup(&cfg.Kubernetes))
-		if err := adapter.CheckNames(nil, kubernetesID(memberID, p.Service)); err != nil {
+		// The adapter makes no request here: CheckNames only checks names. It is held as a
+		// tenure.Membership, as every use of the adapter is.
+		var adapter tenureapi.Membership = k8s.New(&kubernetes.Clientset{}, kubernetesNamespace(&cfg.Kubernetes, p.Getenv), kubernetesGroup(&cfg.Kubernetes))
+		if err := adapter.(tenureapi.NameChecker).CheckNames(nil, kubernetesID(memberID, p.Service)); err != nil {
 			return fmt.Errorf("tenure membership: kubernetes: %w", err)
 		}
 	}
@@ -149,4 +160,95 @@ func kubernetesGroup(cfg *config.TenureKubernetes) string {
 // kubernetesID returns the Kubernetes member ID of a host's service.
 func kubernetesID(memberID string, service primitives.ServiceName) string {
 	return memberID + "-" + string(service)
+}
+
+// moduleParams holds what MembershipModule builds a host's monitor from.
+type moduleParams struct {
+	fx.In
+
+	Config         *config.Membership
+	ServiceName    primitives.ServiceName
+	ServicePortMap config.ServicePortMap
+	RPCConfig      *config.RPC
+	Logger         log.Logger
+	DC             *dynamicconfig.Collection
+	// ClusterMetadata gives the default gossip cluster label its cluster ID.
+	ClusterMetadata *cluster.Config `optional:"true"`
+}
+
+// MembershipModule provides the membership.Monitor and membership.HostInfoProvider of a host on
+// tenure membership. It checks the configuration, builds the membership and the monitor, and
+// stops the monitor when the service stops; the service starts it.
+var MembershipModule = fx.Options(
+	fx.Provide(provideMonitor),
+	fx.Provide(provideHostInfoProvider),
+)
+
+func provideMonitor(lc fx.Lifecycle, p moduleParams) (membership.Monitor, error) {
+	m, err := newModuleMonitor(p, os.Getenv, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	lc.Append(fx.StopHook(m.Stop))
+	return m, nil
+}
+
+func provideHostInfoProvider(p moduleParams) (membership.HostInfoProvider, error) {
+	return newHostInfoProvider(p.hostParams())
+}
+
+func (p moduleParams) hostParams() hostParams {
+	return hostParams{
+		Service:      p.ServiceName,
+		ServicePorts: p.ServicePortMap,
+		RPC:          p.RPCConfig,
+		Membership:   p.Config,
+	}
+}
+
+// newModuleMonitor checks the configuration, then builds the host's membership and monitor.
+func newModuleMonitor(p moduleParams, getenv func(string) string, now time.Time) (*monitor, error) {
+	cfg := &p.Config.Tenure
+	replicaPoints := dynamicconfig.RingpopReplicaPoints.Get(p.DC)()
+	err := checkConfig(checkParams{
+		Provider:      p.Config.Provider,
+		Config:        cfg,
+		Service:       p.ServiceName,
+		RPC:           p.RPCConfig,
+		ReplicaPoints: replicaPoints,
+		Getenv:        getenv,
+	})
+	if err != nil {
+		return nil, err
+	}
+	hp := p.hostParams()
+	self, err := selfMember(hp, cfg.Kind, kubernetesMemberID(&cfg.Kubernetes, getenv))
+	if err != nil {
+		return nil, err
+	}
+	m, err := newMembership(membershipParams{
+		hostParams:      hp,
+		ClusterMetadata: p.ClusterMetadata,
+		Logger:          p.Logger,
+		Getenv:          getenv,
+	})
+	if err != nil {
+		return nil, err
+	}
+	propagation := m.(tenureapi.PropagationEstimator).Propagation()
+	placement := cfg.Placement
+	if placement == "" {
+		placement = placementRendezvous
+	}
+	return newMonitor(
+		p.ServiceName,
+		p.ServicePortMap,
+		self,
+		m,
+		placement,
+		replicaPoints,
+		p.Config.MaxJoinDuration,
+		selfhost.JoinTime(p.ServiceName, p.DC, propagation, now),
+		p.Logger,
+	), nil
 }

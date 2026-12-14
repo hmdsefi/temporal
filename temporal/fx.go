@@ -33,6 +33,7 @@ import (
 	"go.temporal.io/server/common/log/tag"
 	"go.temporal.io/server/common/membership/ringpop"
 	"go.temporal.io/server/common/membership/static"
+	"go.temporal.io/server/common/membership/tenure"
 	"go.temporal.io/server/common/metrics"
 	"go.temporal.io/server/common/persistence"
 	"go.temporal.io/server/common/persistence/cassandra"
@@ -392,10 +393,7 @@ type (
 // into fx providers here. Essentially, we want an `fx.In` object in the server graph, and an `fx.Out` object in the
 // service graphs. This is a workaround to achieve something similar.
 func (params ServiceProviderParamsCommon) GetCommonServiceOptions(serviceName primitives.ServiceName) fx.Option {
-	membershipModule := ringpop.MembershipModule
-	if len(params.StaticServiceHosts) > 0 {
-		membershipModule = static.MembershipModule(params.StaticServiceHosts)
-	}
+	membershipModule := selectMembershipModule(params.Cfg.Global.Membership.Provider, params.StaticServiceHosts)
 
 	return fx.Options(
 		fx.Supply(
@@ -473,6 +471,24 @@ func (params ServiceProviderParamsCommon) GetCommonServiceOptions(serviceName pr
 		chasm.Module,
 		fx.Supply(params.AdditionalStreamInterceptors),
 	)
+}
+
+// selectMembershipModule returns the membership module of a service: static hosts when set,
+// else the one global.membership.provider selects. An unknown provider fails the service's
+// fx graph, and so the server's construction.
+func selectMembershipModule(providerName string, staticHosts map[primitives.ServiceName]static.Hosts) fx.Option {
+	if len(staticHosts) > 0 {
+		return static.MembershipModule(staticHosts)
+	}
+	switch providerName {
+	case "", "ringpop":
+		return ringpop.MembershipModule
+	case tenure.ProviderTenure:
+		return tenure.MembershipModule
+	default:
+		// "tenure-bridge" is listed for the bridge to come; until it exists it is unknown.
+		return fx.Error(fmt.Errorf("membership: unknown provider %q; want \"ringpop\", \"tenure\" or \"tenure-bridge\"", providerName))
+	}
 }
 
 // TaskCategoryRegistryProvider provides an immutable tasks.TaskCategoryRegistry to the server, which is intended to be
