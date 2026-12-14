@@ -157,7 +157,7 @@ func TestPrometheusReporterErrors(t *testing.T) {
 				{"outcome": "invalidated"},
 			},
 			wantLogLevel: testlogger.Error,
-			wantError:    `a previously registered descriptor with the same fully-qualified name as Desc{fqName: "test_counter", help: "test_counter counter", constLabels: {}, variableLabels: {outcome}} has different label names or a different help string`,
+			wantError:    `a previously registered descriptor with the same fully-qualified name as Desc{fqName: "test_counter", help: "test_counter counter", unit: "", constLabels: {}, variableLabels: {outcome}} has different label names or a different help string`,
 		},
 		{
 			name: "label collision on root scope",
@@ -166,7 +166,7 @@ func TestPrometheusReporterErrors(t *testing.T) {
 				nil,
 			},
 			wantLogLevel: testlogger.Error,
-			wantError:    `a previously registered descriptor with the same fully-qualified name as Desc{fqName: "test_counter", help: "test_counter counter", constLabels: {}, variableLabels: {}} has different label names or a different help string`,
+			wantError:    `a previously registered descriptor with the same fully-qualified name as Desc{fqName: "test_counter", help: "test_counter counter", unit: "", constLabels: {}, variableLabels: {}} has different label names or a different help string`,
 		},
 		{
 			name: "invalid label",
@@ -174,7 +174,7 @@ func TestPrometheusReporterErrors(t *testing.T) {
 				{"__reserved": "value"},
 			},
 			wantLogLevel: testlogger.Warn,
-			wantError:    `descriptor Desc{fqName: "test_counter", help: "test_counter counter", constLabels: {}, variableLabels: {__reserved}} is invalid: "__reserved" is not a valid label name for metric "test_counter"`,
+			wantError:    `descriptor Desc{fqName: "test_counter", help: "test_counter counter", unit: "", constLabels: {}, variableLabels: {__reserved}} is invalid: "__reserved" is not a valid label name for metric "test_counter"`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
